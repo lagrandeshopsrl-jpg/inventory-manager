@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Inventory Manager</title>
-  <link rel="stylesheet" href="style.css?v=20261110-v95" />
+  <link rel="stylesheet" href="style.css?v=20261213-v96" />
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@zxing/browser@0.2.0/umd/zxing-browser.min.js"></script>
 </head>
@@ -21,7 +21,7 @@
       <button tabindex="-1" class="menu" id="menuCategories" onclick="showCategories()"><span class="menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="6" height="6" rx="1.2"/><rect x="14" y="5" width="6" height="6" rx="1.2"/><rect x="4" y="14" width="6" height="5" rx="1.2"/><rect x="14" y="14" width="6" height="5" rx="1.2"/></svg></span><span class="menu-label">Categorie</span></button>
       <button tabindex="-1" class="menu" id="menuSettings" onclick="showSettings()"><span class="menu-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6h6M14 6h6"/><circle cx="12" cy="6" r="2"/><path d="M4 12h12M20 12h0"/><circle cx="18" cy="12" r="2"/><path d="M4 18h3M11 18h9"/><circle cx="9" cy="18" r="2"/></svg></span><span class="menu-label">Impostazioni</span></button>
       <div class="copyright">© 2026 Inventory Manager</div>
-      <div class="app-version">Versione 95<span>10/11/2026</span></div>
+      <div class="app-version">Versione 96<span>13/12/2026</span></div>
     </aside>
 
     <main class="main">
@@ -30,6 +30,11 @@
         <button type="button" onclick="retryLocalSave()">Riprova salvataggio</button>
         <button type="button" onclick="exportRecoveryBackup()">Esporta backup</button>
       </div>
+      <div id="importInboxBanner" class="import-inbox-banner hidden" role="status">
+        <span>📥 Import preparato da Claude in attesa di conferma</span>
+        <button type="button" onclick="openNextInboxProposal()">Controlla e importa</button>
+      </div>
+      <div id="documentImportProgress" class="document-import-progress hidden" role="status"><span>Leggo il documento...</span></div>
       <div class="scanner-bar">
         <div class="scanner-line">
           <input id="search" class="scanner-search" type="text"
@@ -70,6 +75,9 @@
           <button tabindex="-1" onclick="bulkUpdateAutoSellPrices()">Aggiorna prezzi vendita</button>
           <label class="file-label">Importa
             <input type="file" accept=".csv,.xls,.xlsx,.xlsm,.ods" onchange="importExcel(event)" />
+          </label>
+          <label class="file-label ai-import-label">📄 Importa documento (AI)
+            <input type="file" accept="application/pdf,image/*,.pdf,.xls,.xlsx,.xlsm,.ods,.csv" onchange="importDocumentWithAI(event)" />
           </label>
           <select id="productLockFilter" class="product-lock-filter lock-filter-right" oninput="setProductLockFilter()" onchange="setProductLockFilter()">
             <option value="all">Tutti i prodotti</option>
@@ -227,7 +235,7 @@
         <div class="settings-panel">
           <div class="app-version-card">
             <strong>Versione app</strong>
-            <span>95 - 10/11/2026</span>
+            <span>96 - 13/12/2026</span>
           </div>
           <div class="settings-overview">
             <div>
@@ -277,6 +285,9 @@
               <div id="dropboxFolderPickerStatus" class="folder-picker-status" role="status" aria-live="polite">Apri le impostazioni avanzate per caricare le sottocartelle.</div>
               <ul id="dropboxFolderList" class="settings-folder-list" aria-label="Sottocartelle Dropbox" aria-busy="false"></ul>
               <div class="folder-picker-actions"><button id="dropboxFolderUseButton" type="button" onclick="useSelectedDropboxFolder()" disabled>Usa questa cartella per i backup</button></div>
+            </div>
+            <div class="settings-actions connector-copy">
+              <button type="button" onclick="copyConnectorDropboxSettings()">Copia dati Dropbox per il connettore Claude</button>
             </div>
             <div class="settings-disconnect">
               <button type="button" onclick="logoutUser()">Scollega Dropbox da questo dispositivo</button>
@@ -348,10 +359,22 @@
     </div>
   </div>
 
+  <div id="importPreviewModal" class="modal-overlay">
+    <div class="edit-box import-preview-box">
+      <button tabindex="-1" class="close-btn" onclick="closeImportPreview()">×</button>
+      <div class="edit-title"><div class="big-icon">📄</div><div><h2>Controlla import</h2><p>Verifica righe, quantità e prezzi prima di importare</p></div></div>
+      <div id="importPreviewContent"></div>
+      <div class="modal-actions import-preview-actions">
+        <button type="button" class="cancel" onclick="discardImportPreview()">Annulla</button>
+        <button type="button" id="importPreviewConfirm" class="save" onclick="confirmImportPreview()">Importa prodotti</button>
+      </div>
+    </div>
+  </div>
+
   <datalist id="supplierOptions"></datalist>
   <datalist id="categoryOptions"></datalist>
 
-  <script src="storage.js?v=20261110-v95"></script>
-  <script src="app.js?v=20261110-v95"></script>
+  <script src="storage.js?v=20261213-v96"></script>
+  <script src="app.js?v=20261213-v96"></script>
 </body>
 </html>

@@ -2031,3 +2031,52 @@ body.view-sales .sale-cart-tools button{
 .settings-section .settings-row{grid-template-columns:160px minmax(0,1fr)}
 .settings-key-status{color:#166534;font-size:14px;font-weight:800}
 @media(max-width:720px){.settings-section .settings-row{grid-template-columns:1fr}}
+
+/* v96: import da documento con AI e import preparati da Claude */
+.ai-import-label{background:#0f172a!important;color:#fff!important}
+.import-inbox-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px;padding:12px 16px;border-radius:14px;background:#fff7e6;border:2px solid #f5c26b;color:#7a4b00;font-weight:800}
+.import-inbox-banner button{border:none;border-radius:12px;padding:10px 16px;background:#0b63e5;color:#fff;font-weight:900;cursor:pointer;white-space:nowrap}
+.document-import-progress{margin:0 0 12px;padding:12px 16px;border-radius:14px;background:#eaf2ff;color:#1e3a8a;font-weight:800}
+.document-import-progress span::before{content:'';display:inline-block;width:14px;height:14px;margin-right:10px;vertical-align:-2px;border:3px solid #bfdbfe;border-top-color:#0b63e5;border-radius:50%;animation:docspin .8s linear infinite}
+@keyframes docspin{to{transform:rotate(360deg)}}
+.import-preview-box{max-width:1100px}
+.import-preview-source{display:inline-block;margin:0 8px 10px 0;padding:4px 10px;border-radius:999px;background:#eaf2ff;color:#1e3a8a;font-size:13px;font-weight:800}
+.import-preview-fields{display:grid;grid-template-columns:2fr 1fr 1fr;gap:10px;margin-bottom:10px}
+.import-preview-fields label{font-size:13px;font-weight:800;color:#475569}
+.import-preview-fields input{display:block;width:100%;margin-top:4px;padding:10px 12px;border:2px solid #dbe3ef;border-radius:12px;font-size:16px;font-weight:700}
+.import-add-qty{display:flex;align-items:center;gap:10px;margin:6px 0 10px;font-weight:800}
+.import-add-qty input{width:22px;height:22px}
+.import-preview-warning{margin:8px 0;padding:10px 14px;border-radius:12px;background:#fff7e6;border:1px solid #f5c26b;color:#7a4b00;font-size:14px}
+.import-preview-summary{margin:10px 0;font-weight:900;color:#0f172a}
+.import-preview-table{overflow:auto;max-height:52vh;border:1px solid #e5eaf3;border-radius:14px}
+.import-preview-table table{width:100%;border-collapse:collapse;min-width:820px}
+.import-preview-table th{position:sticky;top:0;background:#f8fafc;z-index:1;font-size:13px;text-align:left;padding:8px}
+.import-preview-table td{padding:6px 8px;border-top:1px solid #edf2f7;vertical-align:top;text-align:left}
+.import-preview-table td small{display:block;margin-top:3px;font-size:12px;color:#64748b}
+.import-preview-table .price-up{color:#dc2626;font-weight:800}
+.import-preview-table .price-down{color:#16a34a;font-weight:800}
+.import-cell{width:100%;padding:8px;border:1.5px solid #dbe3ef;border-radius:10px;font-size:15px;font-weight:700;background:#fff}
+.import-cell.barcode-cell{min-width:130px}
+.import-cell.name-cell{min-width:220px}
+.import-cell.qty-cell{width:80px}
+.import-cell.price-cell{width:90px}
+.import-cell.sell{background:#f0fdf4;border-color:#86efac;color:#14532d}
+.import-cell:disabled{background:#f1f5f9;color:#475569}
+.import-stock{white-space:nowrap;font-size:15px}
+.import-row-off td{opacity:.45}
+@media(max-width:720px){
+  .import-preview-fields{grid-template-columns:1fr 1fr}
+  .import-preview-fields label:first-child{grid-column:1 / -1}
+  .import-inbox-banner{flex-direction:column;align-items:stretch}
+  .import-preview-table{max-height:none;border:none}
+  .import-preview-table table{min-width:0}
+  .import-preview-table thead{display:none}
+  .import-preview-table tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 10px;padding:12px;margin-bottom:10px;border:1px solid #e5eaf3;border-radius:14px;background:#fff}
+  .import-preview-table td{display:block;padding:0;border:none}
+  .import-preview-table td[data-label]::before{content:attr(data-label);display:block;margin-bottom:3px;font-size:12px;font-weight:800;color:#64748b}
+  .import-preview-table .import-col-check{grid-column:1 / -1}
+  .import-preview-table .import-col-check input{width:24px;height:24px}
+  .import-preview-table .import-col-name,.import-preview-table td[data-label="Barcode"]{grid-column:1 / -1}
+  .import-cell,.import-cell.qty-cell,.import-cell.price-cell,.import-cell.barcode-cell,.import-cell.name-cell{width:100%;min-width:0;font-size:16px}
+  .import-stock{padding-top:2px}
+}

@@ -1,0 +1,6 @@
+{
+  "functions": {
+    "api/extract-document.js": { "maxDuration": 60 },
+    "api/mcp.js": { "maxDuration": 30 }
+  }
+}

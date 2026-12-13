@@ -443,6 +443,7 @@ function normalizeImportSessions(list){
       time: textValue(session?.time || session?.t || session?.created_at || new Date().toISOString()),
       count: Number(session?.count || session?.c || session?.total || barcodes.length || sessionProducts.length) || 0,
       barcodes,
+      docKey: textValue(session?.docKey || session?.k),
       products: sessionProducts.length <= importSessionPageSize ? sessionProducts : []
     };
   }).filter(session => session.id);
@@ -454,7 +455,8 @@ function compactImportSessions(list){
     f: session.fileName,
     t: session.time,
     c: session.count || sessionBarcodes(session).length,
-    b: sessionBarcodes(session)
+    b: sessionBarcodes(session),
+    ...(session.docKey ? { k: session.docKey } : {})
   }));
 }
 
@@ -467,7 +469,7 @@ function limitImportHistory(list, now = Date.now()){
   let bytes = 4;
   for(const session of recent){
     if(retained.length >= IMPORT_HISTORY_MAX_SESSIONS) break;
-    const entry = { i: session.id, f: session.fileName, t: session.time, c: session.count, b: session.barcodes };
+    const entry = { i: session.id, f: session.fileName, t: session.time, c: session.count, b: session.barcodes, k: session.docKey };
     const entryBytes = (JSON.stringify(entry).length + (retained.length ? 1 : 0)) * 2;
     // Retain complete barcode lists so history actions cannot operate on partial imports.
     if(bytes + entryBytes > IMPORT_HISTORY_MAX_BYTES) continue;
@@ -1124,7 +1126,7 @@ function buildBackupPath(timestamp){
 function buildSnapshot(timestamp = Date.now(), meta = {}){
   pruneOldImportSessions(false);
   return {
-    version: 95,
+    version: 96,
     lastModified: timestamp,
     backupCreatedAt: meta.backupCreatedAt || '',
     backupLabel: meta.backupLabel || '',
@@ -1923,6 +1925,7 @@ async function syncNow(options = {}){
       ? '☁ Caricato su Dropbox: ' + products.length + ' prodotti'
       : '☁ Dropbox gia aggiornato: ' + products.length + ' prodotti'), 'ok');
     if(result?.changed) refreshViewAfterRemoteChange();
+    checkDropboxInbox();
   }catch(error){
     handleDropboxError(error, !options.silentMissingToken);
   }
@@ -5474,7 +5477,9 @@ function __modalOpen(){
   const editModal = document.getElementById('editModal');
   const newModal = document.getElementById('newProductModal');
   const cameraModal = document.getElementById('barcodeCameraModal');
-  return (editModal && editModal.style.display === 'flex') ||
+  const importModal = document.getElementById('importPreviewModal');
+  return (importModal && importModal.style.display === 'flex') ||
+         (editModal && editModal.style.display === 'flex') ||
          (newModal && newModal.style.display === 'flex') ||
          (cameraModal && cameraModal.style.display === 'flex');
 }
@@ -5809,3 +5814,516 @@ window.onload = async function(){
     syncNow({ silentMissingToken: true });
   }, 200);
 };
+
+/* =====================================================================
+   v96 - Import da documento con AI e import preparati da Claude
+   ---------------------------------------------------------------------
+   Una "proposta di import" ha questa forma (uguale per app e Claude):
+   { supplier, documentNumber, documentDate, rows: [{ barcode, name,
+     quantity, buyPrice, sellPrice, category }], note, source }
+   L'anteprima applica le regole del negozio:
+   - quantita ordinata SOMMATA alla giacenza (salvo documento gia importato)
+   - prezzo di vendita con lucchetto mai modificato
+   - vendita mancante calcolata dalle regole automatiche dal prezzo di acquisto
+   - campi vuoti nel documento non cancellano i dati gia presenti
+   ===================================================================== */
+
+const DOCUMENT_IMPORT_ENDPOINT = '/api/extract-document';
+const DROPBOX_INBOX_FOLDER = '/inventory_manager_inbox';
+const DOCUMENT_IMAGE_MAX_SIDE = 2200;
+const DOCUMENT_MAX_UPLOAD_BYTES = 3.2 * 1024 * 1024;
+
+let importPreview = null;   // { proposal, rows, addQuantities, inboxEntry, duplicateSession }
+let inboxEntries = [];
+let inboxCheckRunning = false;
+
+function normalizeDocKeyPart(value){
+  return textValue(value).toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9一-鿿]+/g, ' ').trim();
+}
+
+function proposalDocumentKey(proposal){
+  const supplier = normalizeDocKeyPart(proposal?.supplier);
+  const number = normalizeDocKeyPart(proposal?.documentNumber);
+  if(!supplier || !number) return '';
+  return supplier + '|' + number + '|' + textValue(proposal?.documentDate).replace(/[^\d]/g, '');
+}
+
+function importSessionForDocument(proposal){
+  const key = proposalDocumentKey(proposal);
+  if(!key) return null;
+  return importSessions.find(session => session.docKey === key) || null;
+}
+
+function proposalLabel(proposal){
+  const parts = [textValue(proposal?.supplier) || 'Fornitore'];
+  if(textValue(proposal?.documentNumber)) parts.push('doc. ' + textValue(proposal.documentNumber));
+  if(textValue(proposal?.documentDate)) parts.push('del ' + formatProposalDate(proposal.documentDate));
+  return parts.join(' ');
+}
+
+function formatProposalDate(value){
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(textValue(value));
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : textValue(value);
+}
+
+/* Calcola, per ogni riga, cosa succedera al prodotto con le regole del negozio. */
+function computeImportPreviewRows(proposal, addQuantities){
+  const supplier = textValue(proposal?.supplier);
+  return (proposal?.rows || []).map((row, index) => {
+    const barcode = textValue(row.barcode).replace(/\s+/g, '');
+    const existing = barcode ? productForBarcode(barcode) : null;
+    const ordered = Math.max(0, Number(String(row.quantity ?? '').replace(',', '.')) || 0);
+    const currentQty = existing ? stockQuantityNumber(getQuantity(existing)) : 0;
+    const locked = existing ? getPriceLocked(existing) : false;
+    const buyPrice = textValue(row.buyPrice) || (existing ? getBuy(existing) : '');
+    let sellPrice;
+    let sellSource;
+    if(locked){
+      sellPrice = getSell(existing);
+      sellSource = 'locked';
+    }else if(salePriceNumber(row.sellPrice) > 0){
+      sellPrice = textValue(row.sellPrice);
+      sellSource = 'document';
+    }else{
+      sellPrice = autoSellPriceTextFromBuy(buyPrice) || (existing ? getSell(existing) : '');
+      sellSource = 'auto';
+    }
+    const newQty = addQuantities ? currentQty + ordered : (existing ? currentQty : ordered);
+    return {
+      index,
+      include: Boolean(barcode),
+      barcode,
+      name: textValue(row.name) || (existing ? getName(existing) : ''),
+      supplier: supplier || (existing ? getSupplier(existing) : ''),
+      category: textValue(row.category) || (existing ? getCategory(existing) : ''),
+      ordered,
+      exists: Boolean(existing),
+      currentQty,
+      newQty,
+      currentBuy: existing ? getBuy(existing) : '',
+      buyPrice,
+      currentSell: existing ? getSell(existing) : '',
+      sellPrice,
+      sellSource,
+      locked
+    };
+  });
+}
+
+function openImportPreview(proposal, options = {}){
+  const duplicateSession = importSessionForDocument(proposal);
+  const addQuantities = !duplicateSession;
+  importPreview = {
+    proposal,
+    addQuantities,
+    duplicateSession,
+    inboxEntry: options.inboxEntry || null,
+    provider: options.provider || '',
+    rows: computeImportPreviewRows(proposal, addQuantities)
+  };
+  renderImportPreview();
+  document.getElementById('importPreviewModal').style.display = 'flex';
+}
+
+function closeImportPreview(){
+  document.getElementById('importPreviewModal').style.display = 'none';
+  importPreview = null;
+}
+
+function importPreviewTotals(){
+  const rows = importPreview ? importPreview.rows.filter(row => row.include && row.barcode) : [];
+  return {
+    rows: rows.length,
+    pieces: rows.reduce((sum, row) => sum + row.ordered, 0),
+    newProducts: rows.filter(row => !row.exists).length,
+    cost: rows.reduce((sum, row) => sum + salePriceNumber(row.buyPrice) * row.ordered, 0)
+  };
+}
+
+function renderImportPreview(){
+  const box = document.getElementById('importPreviewContent');
+  if(!box || !importPreview) return;
+  const { proposal, duplicateSession } = importPreview;
+  const totals = importPreviewTotals();
+  const missingBarcode = importPreview.rows.filter(row => !row.barcode).length;
+  const fromClaude = importPreview.inboxEntry ? '<div class="import-preview-source">Preparato da Claude</div>' : '';
+  const provider = importPreview.provider ? `<div class="import-preview-source">Letto con ${escapeHTML(importPreview.provider)}</div>` : '';
+  const warnings = [];
+  if(duplicateSession){
+    warnings.push(`Questo documento risulta già importato il ${escapeHTML(new Date(duplicateSession.time).toLocaleString('it-IT'))}: le quantità <b>non</b> vengono sommate. Attiva l'opzione qui sotto solo se è davvero un nuovo arrivo.`);
+  }
+  if(missingBarcode) warnings.push(`${missingBarcode} righe senza barcode non verranno importate: aggiungi il barcode a mano se lo conosci.`);
+  if(textValue(proposal.note)) warnings.push(escapeHTML(proposal.note));
+
+  const rowsHtml = importPreview.rows.map(row => {
+    const buyChanged = row.exists && salePriceNumber(row.currentBuy) > 0 && Math.abs(salePriceNumber(row.currentBuy) - salePriceNumber(row.buyPrice)) > 0.0001;
+    const buyHint = buyChanged ? `<small class="${salePriceNumber(row.buyPrice) > salePriceNumber(row.currentBuy) ? 'price-up' : 'price-down'}">prima ${escapeHTML(row.currentBuy)}</small>` : '';
+    const sellHint = row.locked
+      ? '<small>🔒 bloccato</small>'
+      : row.sellSource === 'document' ? '<small>dal documento</small>' : '<small>automatico</small>';
+    return `
+      <tr class="${row.include ? '' : 'import-row-off'}">
+        <td class="import-col-check"><input type="checkbox" data-preview-include="${row.index}" ${row.include ? 'checked' : ''} ${row.barcode ? '' : 'disabled'}></td>
+        <td data-label="Barcode"><input class="import-cell barcode-cell" data-preview-field="barcode" data-preview-index="${row.index}" value="${escapeAttr(row.barcode)}" inputmode="numeric" placeholder="barcode"></td>
+        <td data-label="Prodotto" class="import-col-name"><input class="import-cell name-cell" data-preview-field="name" data-preview-index="${row.index}" value="${escapeAttr(row.name)}">
+          <small>${row.exists ? 'Già in catalogo' : '<b>Nuovo</b>'}${row.category ? ' · ' + escapeHTML(row.category) : ''}</small></td>
+        <td data-label="Ordinati"><input class="import-cell qty-cell" data-preview-field="ordered" data-preview-index="${row.index}" value="${escapeAttr(formatStockQuantity(row.ordered))}" inputmode="decimal"></td>
+        <td data-label="Giacenza" class="import-stock">${escapeHTML(formatStockQuantity(row.currentQty))} → <b>${escapeHTML(formatStockQuantity(row.newQty))}</b></td>
+        <td data-label="Acquisto"><input class="import-cell price-cell" data-preview-field="buyPrice" data-preview-index="${row.index}" value="${escapeAttr(row.buyPrice)}" inputmode="decimal">${buyHint}</td>
+        <td data-label="Vendita"><input class="import-cell price-cell sell" data-preview-field="sellPrice" data-preview-index="${row.index}" value="${escapeAttr(row.sellPrice)}" inputmode="decimal" ${row.locked ? 'disabled' : ''}>${sellHint}</td>
+      </tr>`;
+  }).join('');
+
+  box.innerHTML = `
+    ${fromClaude}${provider}
+    <div class="import-preview-fields">
+      <label>Fornitore<input id="importPreviewSupplier" value="${escapeAttr(proposal.supplier)}"></label>
+      <label>Documento<input id="importPreviewNumber" value="${escapeAttr(proposal.documentNumber)}" placeholder="numero"></label>
+      <label>Data<input id="importPreviewDate" value="${escapeAttr(proposal.documentDate)}" placeholder="AAAA-MM-GG"></label>
+    </div>
+    <label class="import-add-qty"><input type="checkbox" id="importPreviewAddQty" ${importPreview.addQuantities ? 'checked' : ''}> Aggiungi le quantità ordinate alla giacenza</label>
+    ${warnings.map(text => `<div class="import-preview-warning">${text}</div>`).join('')}
+    <div class="import-preview-summary">${totals.rows} prodotti · ${escapeHTML(formatStockQuantity(totals.pieces))} pezzi · ${totals.newProducts} nuovi · costo € ${escapeHTML(totals.cost.toFixed(2).replace('.', ','))}</div>
+    <div class="import-preview-table">
+      <table>
+        <thead><tr><th></th><th>Barcode</th><th>Prodotto</th><th>Ordinati</th><th>Giacenza</th><th>Acquisto</th><th>Vendita</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>`;
+}
+
+function updateImportPreviewFromInputs(){
+  if(!importPreview) return;
+  const proposal = importPreview.proposal;
+  proposal.supplier = textValue(document.getElementById('importPreviewSupplier')?.value);
+  proposal.documentNumber = textValue(document.getElementById('importPreviewNumber')?.value);
+  proposal.documentDate = textValue(document.getElementById('importPreviewDate')?.value);
+  importPreview.addQuantities = Boolean(document.getElementById('importPreviewAddQty')?.checked);
+  document.querySelectorAll('[data-preview-field]').forEach(input => {
+    const row = proposal.rows[Number(input.dataset.previewIndex)];
+    if(!row) return;
+    const field = input.dataset.previewField;
+    if(field === 'ordered') row.quantity = stockQuantityNumber(input.value);
+    else row[field] = textValue(input.value);
+    if(field === 'sellPrice') row.sellPriceEdited = true;
+  });
+  const included = new Map();
+  document.querySelectorAll('[data-preview-include]').forEach(box => included.set(Number(box.dataset.previewInclude), box.checked));
+  const previousRows = importPreview.rows;
+  importPreview.rows = computeImportPreviewRows(proposal, importPreview.addQuantities).map(row => {
+    const previous = previousRows[row.index];
+    let include = false;
+    if(row.barcode){
+      // Una riga che ha appena ricevuto il barcode viene inclusa; le altre mantengono la scelta fatta.
+      include = !previous?.barcode ? true : (included.has(row.index) ? included.get(row.index) : true);
+    }
+    return { ...row, include };
+  });
+}
+
+/* Applica la proposta al catalogo. Restituisce il riepilogo. */
+function applyImportProposal(proposal, previewRows, addQuantities, label){
+  const changedAt = new Date().toISOString();
+  const before = new Set(products.map(p => String(getBarcode(p))));
+  const stats = { imported: 0, updated: 0, buyIncreased: 0, buyDecreased: 0, lockedKept: 0, pieces: 0 };
+  previewRows.filter(row => row.include && row.barcode).forEach(row => {
+    const index = productIndexByBarcode(row.barcode);
+    const newQty = formatStockQuantity(addQuantities
+      ? (index >= 0 ? stockQuantityNumber(getQuantity(products[index])) : 0) + row.ordered
+      : (index >= 0 ? stockQuantityNumber(getQuantity(products[index])) : row.ordered));
+    stats.pieces += row.ordered;
+    if(index >= 0){
+      const current = canonicalProduct(products[index]);
+      const incoming = { buyPrice: row.buyPrice || current.buyPrice };
+      const buyChange = buyPriceChangeData(current, incoming, changedAt);
+      if(buyChange.buyPriceTrend === 'up') stats.buyIncreased++;
+      if(buyChange.buyPriceTrend === 'down') stats.buyDecreased++;
+      const locked = getPriceLocked(current);
+      if(locked) stats.lockedKept++;
+      products[index] = canonicalProduct({
+        ...current,
+        name: row.name || current.name,
+        supplier: row.supplier || current.supplier,
+        category: row.category || current.category,
+        buyPrice: row.buyPrice || current.buyPrice,
+        sellPrice: locked ? current.sellPrice : (row.sellPrice || current.sellPrice),
+        priceLocked: locked,
+        quantity: newQty,
+        ...(buyChange.buyPriceTrend ? buyChange : {})
+      });
+      stats.updated++;
+    }else{
+      products.push(canonicalProduct({
+        barcode: row.barcode,
+        name: row.name,
+        supplier: row.supplier,
+        category: row.category,
+        buyPrice: row.buyPrice,
+        sellPrice: row.sellPrice,
+        quantity: newQty,
+        priceLocked: false
+      }));
+      stats.imported++;
+    }
+  });
+  invalidateProductBarcodeIndex();
+  persistProducts(true);
+
+  const newBarcodes = products.map(p => String(getBarcode(p))).filter(code => code && !before.has(code));
+  importSessions.unshift({
+    id: uniqueRecordId('imp_'),
+    fileName: label,
+    time: changedAt,
+    count: newBarcodes.length,
+    barcodes: newBarcodes,
+    docKey: proposalDocumentKey(proposal)
+  });
+  persistImportSessions(true);
+  return stats;
+}
+
+async function confirmImportPreview(){
+  if(!importPreview) return;
+  updateImportPreviewFromInputs();
+  const { proposal, rows, addQuantities, inboxEntry } = importPreview;
+  const selected = rows.filter(row => row.include && row.barcode);
+  if(!selected.length){
+    alert('Nessun prodotto con barcode selezionato.');
+    return;
+  }
+  const duplicates = new Set();
+  const seen = new Set();
+  selected.forEach(row => { if(seen.has(row.barcode)) duplicates.add(row.barcode); seen.add(row.barcode); });
+  if(duplicates.size){
+    alert('Lo stesso barcode compare più volte: ' + Array.from(duplicates).slice(0, 5).join(', ') + '. Correggi o togli le righe doppie.');
+    return;
+  }
+  if(!confirm(`Importare ${selected.length} prodotti da ${proposalLabel(proposal)}?` + (addQuantities ? '\nLe quantità ordinate verranno sommate alla giacenza.' : '\nLe quantità NON verranno sommate.'))) return;
+
+  const button = document.getElementById('importPreviewConfirm');
+  if(button) button.disabled = true;
+  try{
+    const stats = applyImportProposal(proposal, rows, addQuantities, proposalLabel(proposal));
+    closeImportPreview();
+    currentPage = 1;
+    renderCurrentView();
+    if(inboxEntry) moveInboxEntry(inboxEntry, 'importati').catch(error => console.error('Spostamento import Claude non riuscito', error));
+    const cloudResult = await saveCloudAfterChange('Import salvato', { silentDropboxError: true });
+    const syncMessage = cloudResult.synced
+      ? 'Dropbox aggiornato.'
+      : cloudResult.localSaved ? 'Salvato sul dispositivo. Dropbox verrà aggiornato appena possibile.' : 'Salvataggio non riuscito: esporta un backup prima di chiudere.';
+    alert(`Import completato!\nNuovi: ${stats.imported}\nAggiornati: ${stats.updated}\nPezzi ${addQuantities ? 'aggiunti' : 'non sommati'}: ${formatStockQuantity(stats.pieces)}\nAcquisto aumentato: ${stats.buyIncreased}\nAcquisto abbassato: ${stats.buyDecreased}\nPrezzi bloccati non toccati: ${stats.lockedKept}\n${syncMessage}`);
+  }catch(error){
+    console.error(error);
+    alert('Errore durante l\'importazione: ' + (error.message || error));
+  }finally{
+    if(button) button.disabled = false;
+  }
+}
+
+async function discardImportPreview(){
+  if(!importPreview) return;
+  const entry = importPreview.inboxEntry;
+  if(entry){
+    if(!confirm('Scartare questo import preparato da Claude? Il file viene spostato nella cartella "scartati" su Dropbox.')) return;
+    moveInboxEntry(entry, 'scartati').catch(error => console.error(error));
+    inboxEntries = inboxEntries.filter(item => item.path_lower !== entry.path_lower);
+    renderInboxBanner();
+  }
+  closeImportPreview();
+}
+
+/* ---------- Lettura del documento ---------- */
+
+function readFileAsArrayBuffer(file){
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error('File non leggibile'));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function arrayBufferToBase64(buffer){
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for(let i = 0; i < bytes.length; i += 0x8000){
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function imageFileToJpegBase64(file){
+  let bitmap;
+  try{
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  }catch(error){
+    bitmap = await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Immagine non leggibile'));
+      image.src = URL.createObjectURL(file);
+    });
+  }
+  const scale = Math.min(1, DOCUMENT_IMAGE_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  let quality = 0.85;
+  let dataUrl = canvas.toDataURL('image/jpeg', quality);
+  while(dataUrl.length * 0.75 > DOCUMENT_MAX_UPLOAD_BYTES && quality > 0.4){
+    quality -= 0.15;
+    dataUrl = canvas.toDataURL('image/jpeg', quality);
+  }
+  return dataUrl.split(',')[1];
+}
+
+async function documentRequestBody(file){
+  const name = file.name || 'documento';
+  const lower = name.toLowerCase();
+  if((file.type || '').startsWith('image/') || /\.(jpe?g|png|heic|heif|webp)$/i.test(lower)){
+    return { kind: 'image', mimeType: 'image/jpeg', fileName: name, data: await imageFileToJpegBase64(file) };
+  }
+  if(file.type === 'application/pdf' || lower.endsWith('.pdf')){
+    if(file.size > DOCUMENT_MAX_UPLOAD_BYTES) throw new Error('PDF troppo grande (massimo circa 3 MB). Invia una foto delle pagine o un PDF più leggero.');
+    return { kind: 'pdf', mimeType: 'application/pdf', fileName: name, data: arrayBufferToBase64(await readFileAsArrayBuffer(file)) };
+  }
+  if(/\.(xlsx|xlsm|xls|ods|csv)$/i.test(lower)){
+    if(!window.XLSX) throw new Error('Libreria Excel non disponibile');
+    const buffer = await readFileAsArrayBuffer(file);
+    const workbook = XLSX.read(new Uint8Array(buffer), { type: 'array', raw: false });
+    const text = workbook.SheetNames.slice(0, 3).map(sheetName => {
+      const csv = XLSX.utils.sheet_to_csv(workbook.Sheets[sheetName], { blankrows: false });
+      return `--- Foglio: ${sheetName} ---\n${csv}`;
+    }).join('\n\n');
+    return { kind: 'text', fileName: name, text };
+  }
+  throw new Error('Formato non supportato. Usa PDF, foto o Excel.');
+}
+
+async function importDocumentWithAI(event){
+  const input = event.target;
+  const file = input.files && input.files[0];
+  input.value = '';
+  if(!file) return;
+  setCloudStatus('📄 Leggo il documento con l\'AI...', '');
+  showDocumentImportProgress(true, file.name);
+  try{
+    const body = await documentRequestBody(file);
+    const apiKey = textValue(inventoryStorage.getItem(CATEGORIZER_API_KEY_KEY));
+    const response = await fetch(DOCUMENT_IMPORT_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(apiKey ? { 'X-Inventory-Key': apiKey } : {}) },
+      body: JSON.stringify(body)
+    });
+    const data = await response.json().catch(() => null);
+    if(!response.ok) throw new Error(data?.error || ('Errore ' + response.status));
+    const proposal = data?.proposal;
+    if(!proposal?.rows?.length) throw new Error('Nessun prodotto trovato nel documento.');
+    setCloudStatus('📄 Documento letto: ' + proposal.rows.length + ' righe', 'ok');
+    openImportPreview(proposal, { provider: data.provider });
+  }catch(error){
+    console.error(error);
+    setCloudStatus('📄 Lettura documento non riuscita', 'err');
+    alert('Non sono riuscito a leggere il documento.\n' + (error.message || error));
+  }finally{
+    showDocumentImportProgress(false);
+  }
+}
+
+function showDocumentImportProgress(show, fileName = ''){
+  const box = document.getElementById('documentImportProgress');
+  if(!box) return;
+  box.classList.toggle('hidden', !show);
+  if(show) box.querySelector('span').textContent = 'Leggo "' + fileName + '" con l\'AI... può richiedere fino a un minuto.';
+}
+
+/* ---------- Import preparati da Claude (cartella Dropbox) ---------- */
+
+async function checkDropboxInbox(){
+  if(inboxCheckRunning || !hasDropboxCredentials()) return;
+  inboxCheckRunning = true;
+  try{
+    const entries = await dropboxListEntries(DROPBOX_INBOX_FOLDER);
+    inboxEntries = entries
+      .filter(entry => entry['.tag'] === 'file' && /\.json$/i.test(entry.name))
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }catch(error){
+    // Cartella non ancora creata (409) o rete assente: nessun import in attesa da mostrare.
+    if(!String(error?.message || '').includes('409')) console.warn('Controllo import da Claude non riuscito', error);
+    inboxEntries = [];
+  }finally{
+    inboxCheckRunning = false;
+    renderInboxBanner();
+  }
+}
+
+function renderInboxBanner(){
+  const banner = document.getElementById('importInboxBanner');
+  if(!banner) return;
+  if(!inboxEntries.length){
+    banner.classList.add('hidden');
+    return;
+  }
+  banner.classList.remove('hidden');
+  banner.querySelector('span').textContent = inboxEntries.length === 1
+    ? '📥 1 import preparato da Claude in attesa di conferma'
+    : `📥 ${inboxEntries.length} import preparati da Claude in attesa di conferma`;
+}
+
+async function openNextInboxProposal(){
+  const entry = inboxEntries[0];
+  if(!entry) return;
+  try{
+    const response = await dropboxFetch('https://content.dropboxapi.com/2/files/download', {
+      method: 'POST',
+      headers: { 'Dropbox-API-Arg': JSON.stringify({ path: entry.path_lower || entry.path_display }) }
+    });
+    if(!response.ok) throw new Error('DROPBOX_DOWNLOAD_' + response.status);
+    const proposal = JSON.parse(await response.text());
+    if(!Array.isArray(proposal?.rows)) throw new Error('File di import non valido');
+    openImportPreview(proposal, { inboxEntry: entry });
+  }catch(error){
+    console.error(error);
+    alert('Non riesco ad aprire l\'import preparato da Claude: ' + dropboxErrorMessage(error));
+  }
+}
+
+async function moveInboxEntry(entry, subfolder){
+  const from = entry.path_display || entry.path_lower;
+  const to = `${DROPBOX_INBOX_FOLDER}/${subfolder}/${entry.name}`;
+  const response = await dropboxFetch('https://api.dropboxapi.com/2/files/move_v2', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from_path: from, to_path: to, autorename: true })
+  });
+  if(!response.ok && response.status !== 409) throw new Error('DROPBOX_MOVE_' + response.status);
+  inboxEntries = inboxEntries.filter(item => item.path_lower !== entry.path_lower);
+  renderInboxBanner();
+}
+
+document.addEventListener('change', function(event){
+  if(!importPreview) return;
+  if(event.target.closest('#importPreviewModal')){
+    updateImportPreviewFromInputs();
+    renderImportPreview();
+  }
+});
+
+/* Copia i due valori da incollare nelle variabili Vercel per il connettore Claude. */
+async function copyConnectorDropboxSettings(){
+  const appKey = getDropboxAppKey();
+  const refreshToken = getDropboxRefreshToken();
+  if(!appKey || !refreshToken){
+    alert('Prima collega Dropbox con "Collega account": serve il rinnovo automatico (refresh token).');
+    return;
+  }
+  const text = `DROPBOX_APP_KEY=${appKey}\nDROPBOX_REFRESH_TOKEN=${refreshToken}`;
+  try{
+    await navigator.clipboard.writeText(text);
+    alert('Copiato. Su Vercel apri il progetto → Settings → Environment Variables, incolla nel campo "Key" (crea le due variabili insieme) e salva, poi fai Redeploy.\nNon incollare questo testo in chat o in altri posti: dà accesso al tuo Dropbox.');
+  }catch(error){
+    prompt('Copia questo testo e incollalo nelle variabili Vercel:', text);
+  }
+}
