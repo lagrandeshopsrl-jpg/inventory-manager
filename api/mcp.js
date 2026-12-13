@@ -4,7 +4,7 @@
    - Legge prodotti, giacenze e vendite dal file Dropbox dell'app.
    - Non modifica mai il catalogo direttamente: prepara gli import in
      /inventory_manager_inbox; l'app li mostra e li confermi tu.
-   Variabili Vercel richieste: MCP_SECRET, DROPBOX_APP_KEY, DROPBOX_REFRESH_TOKEN.
+   Variabili Vercel richieste: MCP_SECRET, INVENTORY_DROPBOX_APP_KEY, INVENTORY_DROPBOX_REFRESH_TOKEN.
    Accesso: intestazione "Authorization: Bearer <MCP_SECRET>" oppure ?key=<MCP_SECRET>. */
 
 const core = require('../lib/inventory-server');
@@ -370,8 +370,8 @@ function toolResult(result){
 
 function friendlyError(error){
   const code = String(error?.message || '');
-  if(code === 'DROPBOX_NOT_CONFIGURED') return 'Il connettore non è collegato a Dropbox: mancano DROPBOX_APP_KEY e DROPBOX_REFRESH_TOKEN su Vercel.';
-  if(code.startsWith('DROPBOX_REFRESH_')) return 'Dropbox ha rifiutato il token del connettore: aggiorna DROPBOX_REFRESH_TOKEN su Vercel.';
+  if(code === 'DROPBOX_NOT_CONFIGURED') return 'Il connettore non è collegato a Dropbox: mancano INVENTORY_DROPBOX_APP_KEY e INVENTORY_DROPBOX_REFRESH_TOKEN su Vercel (pulsante "Copia dati Dropbox per il connettore Claude" nell\'app).';
+  if(code.startsWith('DROPBOX_REFRESH_')) return 'Dropbox ha rifiutato il token del connettore: aggiorna INVENTORY_DROPBOX_REFRESH_TOKEN su Vercel.';
   if(code === 'SNAPSHOT_NOT_FOUND') return 'File dati di Inventory Manager non trovato su Dropbox.';
   return 'Errore: ' + (code || 'sconosciuto');
 }

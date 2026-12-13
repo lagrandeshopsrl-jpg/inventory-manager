@@ -6319,7 +6319,7 @@ async function copyConnectorDropboxSettings(){
     alert('Prima collega Dropbox con "Collega account": serve il rinnovo automatico (refresh token).');
     return;
   }
-  const text = `DROPBOX_APP_KEY=${appKey}\nDROPBOX_REFRESH_TOKEN=${refreshToken}`;
+  const text = `INVENTORY_DROPBOX_APP_KEY=${appKey}\nINVENTORY_DROPBOX_REFRESH_TOKEN=${refreshToken}`;
   try{
     await navigator.clipboard.writeText(text);
     alert('Copiato. Su Vercel apri il progetto → Settings → Environment Variables, incolla nel campo "Key" (crea le due variabili insieme) e salva, poi fai Redeploy.\nNon incollare questo testo in chat o in altri posti: dà accesso al tuo Dropbox.');
