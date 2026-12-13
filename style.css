@@ -2190,3 +2190,15 @@ body.view-sales .sale-cart-tools button{
   body .sale-current-product button{min-height:34px!important;padding:4px 10px!important;font-size:14px!important}
   body .sales-controls>button,body.view-sales .sales-controls>button{font-size:11.5px!important}
 }
+/* v97b: niente scorrimento laterale sul telefono */
+@media (max-width:720px){
+  html,body{overflow-x:hidden!important;max-width:100%!important;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+  body .main{box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;margin:0!important;overflow-x:clip!important}
+  body .main *{min-width:0;max-width:100%;box-sizing:border-box}
+  body .scanner-bar{margin:0 0 6px!important;padding:4px 0!important}
+  body .top-actions{grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important;justify-content:stretch!important}
+  body .top-actions .blue-btn,body.view-sales .top-actions .blue-btn{white-space:normal!important;min-width:0!important;font-size:13.5px!important;padding:6px 6px!important}
+  body .cloud-status{min-width:0!important;width:100%!important;white-space:normal!important}
+  body .sale-cart-tools button,body .sales-controls>button{white-space:normal!important}
+  body .table-card,body .sale-cart-desktop-table{max-width:100%!important}
+}
