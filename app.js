@@ -6327,3 +6327,21 @@ async function copyConnectorDropboxSettings(){
     prompt('Copia questo testo e incollalo nelle variabili Vercel:', text);
   }
 }
+
+// v97d: diagnostica schermo (solo con ?diag nell'indirizzo)
+(function(){
+  if(!/[?&]diag/.test(location.search)) return;
+  function show(){
+    var p=document.createElement('div');
+    p.style.cssText='position:fixed;left:0;top:0;width:0;height:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);visibility:hidden';
+    document.body.appendChild(p);
+    var cs=getComputedStyle(p), vv=window.visualViewport||{};
+    var meta=(document.querySelector('meta[name=viewport]')||{}).content;
+    var standalone=(navigator.standalone===true)||matchMedia('(display-mode: standalone)').matches;
+    var box=document.createElement('div');
+    box.style.cssText='position:fixed;z-index:99999;left:10px;top:120px;background:#fff;color:#000;border:3px solid red;padding:10px;font:14px/1.4 -apple-system,sans-serif;max-width:260px';
+    box.innerHTML='<b>DIAGNOSI SCHERMO</b><br>finestra: '+innerWidth+' x '+innerHeight+'<br>schermo: '+screen.width+' x '+screen.height+'<br>visibile: '+Math.round(vv.width||0)+' x '+Math.round(vv.height||0)+'<br>densità: '+devicePixelRatio+'<br>bordi sicuri (su/dx/giù/sx): '+cs.paddingTop+' / '+cs.paddingRight+' / '+cs.paddingBottom+' / '+cs.paddingLeft+'<br>app dalla Home: '+(standalone?'sì':'no')+'<br>orientamento: '+((screen.orientation||{}).type||orientation)+'<br>viewport: '+meta+'<br>versione: 97d';
+    document.body.appendChild(box);
+  }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',show); else show();
+})();
