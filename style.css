@@ -2202,3 +2202,13 @@ body.view-sales .sale-cart-tools button{
   body .sale-cart-tools button,body .sales-controls>button{white-space:normal!important}
   body .table-card,body .sale-cart-desktop-table{max-width:100%!important}
 }
+/* v97c: app a tutto schermo; menu nella colonna di orologio e Wi-Fi */
+@media (max-width:720px){
+  body::before{content:"";position:fixed;z-index:60;top:0;left:0;right:0;height:env(safe-area-inset-top);background:#082344;pointer-events:none}
+  body .main{padding-top:calc(6px + env(safe-area-inset-top))!important;padding-left:calc(8px + env(safe-area-inset-left))!important;padding-right:calc(72px + env(safe-area-inset-right))!important}
+  body .scanner-bar{top:env(safe-area-inset-top)!important}
+  body .sidebar{
+    width:calc(64px + env(safe-area-inset-right))!important;min-width:calc(64px + env(safe-area-inset-right))!important;
+    padding-top:calc(6px + env(safe-area-inset-top) + min(150px, env(safe-area-inset-right) * 3))!important;
+  }
+}
