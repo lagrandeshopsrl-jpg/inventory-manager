@@ -2212,3 +2212,9 @@ body.view-sales .sale-cart-tools button{
     padding-top:calc(6px + env(safe-area-inset-top) + min(150px, env(safe-area-inset-right) * 3))!important;
   }
 }
+/* v97e: colonna di destra più stretta (il menu sta nella striscia dell'orologio) */
+@media (max-width:720px){
+  body .sidebar{width:max(58px, env(safe-area-inset-right))!important;min-width:max(58px, env(safe-area-inset-right))!important;padding-left:3px!important;padding-right:3px!important}
+  body .main{padding-right:calc(max(58px, env(safe-area-inset-right)) + 6px)!important}
+  body .menu{padding:5px 1px!important;min-height:48px!important}
+}
